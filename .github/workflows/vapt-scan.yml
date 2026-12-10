@@ -1,0 +1,95 @@
+
+name: Automated VAPT Scanning
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Authorized target URL"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+
+      - name: Install Python and Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip
+
+          go install github.com/projectdiscovery/katana/cmd/katana@latest
+          go install github.com/ffuf/ffuf/v2@latest
+          go install github.com/OJ/gobuster/v3@latest
+
+          python3 -m pip install --user dirsearch
+
+          echo "$HOME/go/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Create Results Directory
+        run: mkdir -p results
+
+      - name: Validate Target
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          python3 -c 'import os,urllib.parse,sys; u=urllib.parse.urlparse(os.environ["TARGET"]); sys.exit(0 if u.scheme in ("http","https") and u.hostname else 1)'
+
+      - name: Katana Crawling
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          katana -u "$TARGET" -silent -o results/katana.txt
+
+      - name: FFUF Directory Discovery
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          ffuf -u "${TARGET%/}/FUZZ" \
+            -w wordlists/common.txt \
+            -mc all -fc 404 \
+            -rate 10 \
+            -of json \
+            -o results/ffuf.json
+
+      - name: Dirsearch Scanning
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          dirsearch -u "$TARGET" \
+            -w wordlists/common.txt \
+            --format=plain \
+            -o results/dirsearch.txt \
+            --threads=10
+
+      - name: Gobuster Scanning
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          gobuster dir -u "$TARGET" \
+            -w wordlists/common.txt \
+            -t 10 \
+            -o results/gobuster.txt
+
+      - name: Upload Scan Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VAPT-Scan-Results
+          path: results/
+          if-no-files-found: warn
+          retention-days: 15
